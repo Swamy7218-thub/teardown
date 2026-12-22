@@ -1,4 +1,5 @@
 # acquahtlabs.in
 
-Static build of the AcquaHT Labs website. Hostinger deploys this branch to acquahtlabs.in.
-Source: site/ (index.html, site.css, site.js) built with site/build.mjs; the 3D machine is the AW-1000 concept from the teardown simulator.
+Static files for the AcquaHT Labs website. Hostinger deploys this branch to acquahtlabs.in.
+No build step. Words are in `index.html`, simulator numbers are in `js/model.js`.
+The site before 22 December 2026 is kept in the branch `acquahtlabs-site-backup-2026-12-22`.
