@@ -1,113 +1,98 @@
-/* AcquaHT Labs site behaviour. Plain JavaScript, no build step. */
+/* AcquaHT home page. Plain JavaScript, no build step. Everything reads without it; this adds the 3D, the chamber and the live numbers. */
+import { plant, absHumidity, uptake, release, psat, MONTHS, T as TEMP, RH } from './air-model.js';
+import { sankey } from './flow.js';
+const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const calm = matchMedia('(prefers-reduced-motion:reduce)').matches, small = matchMedia('(max-width:860px)').matches, nf = n => Math.round(n).toLocaleString('en-US'), clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const fill = i => i.style.setProperty('--v', (i.value-i.min)/(i.max-i.min)*100+'%');
+$$('input[type=range]').forEach(i => { fill(i); i.addEventListener('input', () => fill(i)); });
+
+/* header */
+const burger = $('.burger'), nav = $('#nav'), setNav = o => { nav.classList.toggle('open', o); burger.setAttribute('aria-expanded', o); burger.textContent = o ? 'Close' : 'Menu'; };
+burger.addEventListener('click', () => setNav(!nav.classList.contains('open'))); nav.addEventListener('click', e => e.target.closest('a') && setNav(false)); addEventListener('keydown', e => { if (e.key === 'Escape' && nav.classList.contains('open')) { setNav(false); burger.focus(); } });
+
+/* journey */
+const trip = $('.trip'), steps = $$('.steps>li');
+if (calm || !window.canDraw) trip.classList.add('still'); else {
+  const load = $('#load'); let J, starting = false, on = false;
+  const plan = () => { const mid = innerHeight*(small ? .78 : .5), y = steps.map((li, i) => { const r = (i ? li.firstElementChild.nextElementSibling : li).getBoundingClientRect(); return i ? r.top+r.height/2-mid : r.top; }); // 0 when a step's label is centred
+    let s = 0; if (y[0] >= 0) s = 0; else if (y[y.length-1] <= 0) s = y.length-1; else for (let i = 0; i < y.length-1; i++) if (y[i+1] > 0) { s = i+clamp(-y[i]/(y[i+1]-y[i])); break; } J?.set(s); return s; };
+  const start = async () => { if (starting) return; starting = true; load.hidden = false; load.textContent = 'Loading 3D, 0%';
+    try { const m = await import('./scene/journey.js'); J = await m.journey($('#trip'), { small, veil: $('#veil'), tags: $('#tags'), card: () => small ? 0 : steps[1].children[1].getBoundingClientRect().right, onBytes: f => { load.textContent = 'Loading 3D, '+Math.round(f*100)+'%'; } }); J.jump(plan()); trip.classList.add('live'); load.hidden = true; if (on) J.play(); window.__journey = J; }
+    catch (e) { console.warn('3D view off:', e.message); load.hidden = true; trip.classList.add('still'); } };
+  addEventListener('scroll', () => { if (on) plan(); }, { passive: true }); addEventListener('resize', plan);
+  new IntersectionObserver(e => { on = e[0].isIntersecting; if (J) on ? (plan(), J.play()) : J.stop(); }).observe(trip);
+  document.addEventListener('visibilitychange', () => { if (J) document.hidden || !on ? J.stop() : J.play(); });
+  const soon = () => (window.requestIdleCallback || (f => setTimeout(f, 300)))(start, { timeout: 1500 }); document.readyState === 'complete' ? soon() : addEventListener('load', soon); }
+
+$('#litres').innerHTML = '<i></i>'.repeat(210);
+
+/* one chamber, seen from the side: canvas drawing in real proportions of moisture */
 {
-const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
-const calm=matchMedia('(prefers-reduced-motion:reduce)').matches, small=matchMedia('(max-width:700px)').matches;
-const saver=!!(navigator.connection&&navigator.connection.saveData), weak=(navigator.deviceMemory||8)<=2;
-const nf=n=>Math.round(n).toLocaleString('en-US'), clamp=(x,a,b)=>Math.min(b,Math.max(a,x));
-
-/* ---- header ---- */
-const top=$('.top'), burger=$('.burger'), nav=$('#nav');
-const onScroll=()=>top.classList.toggle('on',scrollY>innerHeight*.7||(small&&scrollY>40)); addEventListener('scroll',onScroll,{passive:true}); onScroll();
-const setNav=o=>{nav.classList.toggle('open',o);top.classList.toggle('open',o);burger.setAttribute('aria-expanded',o);burger.textContent=o?'Close':'Menu'};
-burger.addEventListener('click',()=>setNav(!nav.classList.contains('open')));
-nav.addEventListener('click',e=>{if(e.target.closest('a'))setNav(false)}); addEventListener('keydown',e=>{if(e.key==='Escape')setNav(false)});
-
-/* ---- hero vapour video: desktop only, never for reduced motion or data saver ---- */
-const hv=$('.hero-v');
-if(!calm&&!small&&!saver&&!weak){hv.src=hv.dataset.src;hv.play().catch(()=>{});new IntersectionObserver(e=>e[0].isIntersecting?hv.play().catch(()=>{}):hv.pause()).observe(hv)}
-
-/* ---- register: six meter drums ---- */
-function register(el,v){
-  const d=String(Math.round(v)).padStart(6,'0');
-  if(el.children.length!==d.length){el.innerHTML=[...d].map(()=>'<i><span>'+[0,1,2,3,4,5,6,7,8,9].map(n=>'<b>'+n+'</b>').join('')+'</span></i>').join('');el.setAttribute('role','img')}
-  el.setAttribute('aria-label',nf(v)+' litres');
-  [...d].forEach((c,i)=>{el.children[i].firstChild.style.transform='translateY(-'+c*10+'%)'});
+  const cv = $('#lab'), c = cv.getContext('2d'), I = { rh: $('#l-rh'), t: $('#l-t'), h: $('#l-h') }; let mode = 0, load = .35, W, H, on = false, last = 0, heat = 0; const N = 260, P = Array.from({ length: N }, (_, i) => ({ x: Math.random(), y: Math.random(), k: Math.random(), hit: Math.random(), v: .8+Math.random()*.5 }));
+  const size = () => { const r = cv.getBoundingClientRect(), d = Math.min(devicePixelRatio || 1, 2); W = r.width; H = r.height; cv.width = W*d; cv.height = H*d; c.setTransform(d, 0, 0, d, 0, 0); draw(0); };
+  const S = () => { const rh = +I.rh.value, t = +I.t.value, h = +I.h.value; return { rh, t, h, ah: absHumidity(t, rh), q: uptake(rh), r: release(h-3) }; };
+  const text = () => { const s = S(); $('#o-rh').textContent = s.rh+'%'; $('#o-t').textContent = s.t+' °C'; $('#o-h').textContent = s.h+' °C'; $('#r-ah').textContent = s.ah.toFixed(1)+' g/m³'; $('#r-q').textContent = s.q.toFixed(2)+' g per g'; $('#r-r').textContent = s.r ? Math.round(s.r*100)+'%' : 'nothing';
+    $('#labt').textContent = !mode ? (s.rh < 35 ? 'Dry air. The gel still works, but it fills slowly and holds little.' : s.rh >= 60 ? 'Damp air. The gel can hold about its own weight in water.' : 'Middling air. The gel fills part of the way.') : (s.r === 0 ? 'Too cool. Below about 42 °C supply, the gel keeps its water.' : 'The dampers are shut. Warm water runs through the tubes and vapour leaves for the condenser.'); };
+  const lines = (a, w = 1.5, col = '#15191b') => { c.beginPath(); a.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); c.lineWidth = w; c.strokeStyle = col; c.stroke(); };
+  const blend = (a, b, t) => 'rgb('+a.map((v, i) => Math.round(v+(b[i]-v)*clamp(t))).join()+')';
+  function draw(dt) {
+    if (!W) return; const s = S(), full = s.q; const goal = mode ? load*(1-s.r) : full; if (!mode) load += (full-load)*(1-Math.exp(-dt*.28)); else if (s.r) load += (Math.max(full*(1-s.r), 0)-load)*(1-Math.exp(-dt*.55)); heat += ((mode ? clamp((s.h-25)/45) : 0)-heat)*(1-Math.exp(-dt*3));
+    c.clearRect(0, 0, W, H); const m = Math.min(W, H*1.6), L = W*.17, R = W*.83, T = H*.16, B = H*.86, n = 5, gap = (B-T)/n, th = gap*.24, u = Math.max(1, m/620);
+    const by = i => T+gap*(i+.72);
+    for (let i = 0; i < n; i++) { const y = by(i), hgt = th*(.55+.45*Math.min(1.2, load)); c.fillStyle = blend([214, 220, 222], [88, 142, 226], load); const x0 = L+W*.03, x1 = R-W*.03; c.beginPath(); const bumps = Math.floor((x1-x0)/(9*u)), rr = (x1-x0)/bumps/2; for (let b = 0; b < bumps; b++) c.arc(x0+rr*(2*b+1), y-hgt+rr, rr, Math.PI, 0); c.lineTo(x1, y); c.lineTo(x0, y); c.closePath(); c.fill(); lines([[x0-4*u, y-6*u], [x0-4*u, y+1.5*u], [x1+4*u, y+1.5*u], [x1+4*u, y-6*u]], 2*u); }
+    for (let k = 0; k < 4; k++) { const x = L+(R-L)*(.2+.2*k); c.lineWidth = 7*u; c.strokeStyle = blend([174, 182, 186], [226, 58, 31], heat*1.4); c.beginPath(); c.moveTo(x, T-H*.05); c.lineTo(x, B-H*.02); c.stroke(); }
+    lines([[L, T-H*.05], [R, T-H*.05]], 3*u); lines([[L, B], [R, B]], 3*u);
+    // dampers: open while catching, shut while releasing. The vapour door at the top right does the opposite.
+    for (const x of [L, R]) for (let i = 0; i < 6; i++) { const y = T-H*.05+(B-T+H*.05)*(i+.5)/6, a = mode ? Math.PI/2 : .25, d = (B-T+H*.05)/12; lines([[x-Math.cos(a)*d, y-Math.sin(a)*d], [x+Math.cos(a)*d, y+Math.sin(a)*d]], 3*u); }
+    const vx = R-W*.13, vw = W*.09, vy = T-H*.05; c.fillStyle = getComputedStyle(document.body).backgroundColor; lines([[vx, vy], [vx, H*.02]], 3*u); lines([[vx+vw, vy], [vx+vw, H*.02]], 3*u); c.clearRect(vx+2*u, vy-3*u, vw-4*u, 6*u); if (!mode) lines([[vx, vy], [vx+vw, vy]], 3*u); else lines([[vx, vy], [vx+vw*.15, vy+vw*.8]], 3*u);
+    const count = mode ? Math.round(N*.8*clamp(load/1.0*1.4)*(s.r ? 1 : 0)) : Math.round(clamp(s.ah/34)*N); c.fillStyle = '#1f5fd0'; const wants = clamp((full-load)/full*1.5);
+    P.forEach((p, i) => { p.x += dt*(mode ? .30 : .115)*p.v; if (p.x > 1) { p.x -= 1; p.y = Math.random(); p.hit = Math.random(); p.k = Math.random(); } if (i >= count) return; let x, y, a = 1; const lane = Math.floor(p.y*n), fy = p.y*n-lane;
+      if (!mode) { x = p.x*W; const top = lane ? by(lane-1)+3*u : T-H*.03, bot = by(lane)-th*1.1; y = top+(bot-top)*(.12+.76*fy); const at = .24+p.k*.5; if (p.hit < .35+.3*wants && wants > .05) { const f = clamp((p.x-at)/.07); y += (by(lane)-th*.7-y)*f*f; if (p.x > at+.07) a = 0; } if (x < L || x > R) { const mid = T-H*.05+(B-T+H*.05)*p.y; y = mid; } }
+      else { const sx = L+W*.05+p.k*(R-L-W*.1), sy = by(lane)-th, ex = vx+vw*(.2+.6*p.hit); const f = p.x; if (f < .55) { const g = f/.55; x = sx+(R-W*.015-sx)*g*g*(3-2*g); y = sy-gap*.25*Math.sin(g*Math.PI*.5); a = clamp(f*12); } else { const g = (f-.55)/.45; x = R-W*.015+(ex-R+W*.015)*clamp(g*2.2); y = (sy-gap*.25)+(H*.0-sy+gap*.25)*g; } a *= clamp(heat*2); }
+      if (a <= 0) return; c.globalAlpha = a; c.beginPath(); c.arc(x, y, 2.6*u, 0, 7); c.fill(); }); c.globalAlpha = 1;
+    c.fillStyle = '#464f53'; c.font = '500 '+Math.max(14, 15*u)+'px "Mona Sans",sans-serif'; c.textBaseline = 'middle'; const ly = H*.95; c.textAlign = 'left'; c.fillText(mode ? 'Dampers shut' : 'Damp air in', W*.02, ly); c.textAlign = 'right'; c.fillText(mode ? 'Vapour leaves at the top' : 'Drier air out', W*.98, ly); }
+  const loop = now => { if (!on) return; const dt = Math.min(.05, (now-last)/1000 || 0); last = now; draw(dt); requestAnimationFrame(loop); };
+  const set = m => { mode = m; $('#l-c').setAttribute('aria-pressed', !m); $('#l-r').setAttribute('aria-pressed', !!m); if (m && load < .15) load = S().q*.9; text(); if (calm) settle(); };
+  const settle = () => { P.forEach(p => { p.x = Math.random(); }); for (let i = 0; i < 160; i++) { const s = S(); load += ((mode ? s.q*(1-s.r) : s.q)-load)*.03; } heat = mode ? clamp((S().h-25)/45) : 0; draw(0); };
+  $('#l-c').addEventListener('click', () => set(0)); $('#l-r').addEventListener('click', () => set(1)); Object.values(I).forEach(i => i.addEventListener('input', () => { text(); if (calm) settle(); }));
+  new ResizeObserver(size).observe(cv); if (!calm) new IntersectionObserver(e => { on = e[0].isIntersecting; if (on) { last = performance.now(); requestAnimationFrame(loop); } }).observe(cv); text(); if (calm) settle(); window.__lab = { set, step: (n, dt = .033) => { for (let i = 0; i < n; i++) draw(dt); } };
 }
 
-/* ---- film: frames scrubbed by scroll ---- */
-const film=$('.film'), cv=$('#film'), steps=$$('.steps li'), N=72;
-const src=i=>(small?'film-sm/f':'film/f')+String(i).padStart(3,'0')+'.webp';
-if(calm||saver||weak){
-  film.classList.add('still');
-  steps.forEach(li=>{const im=new Image();im.loading='lazy';im.alt='';im.width=1440;im.height=810;im.src='film/f'+String(Math.round(li.dataset.t*(N-1))).padStart(3,'0')+'.webp';li.prepend(im)});
-}else{
-  const ctx=cv.getContext('2d'), fr=new Array(N); let cur=0, want=0, drawn=-1, active=false, started=false;
-  const size=()=>{const r=cv.getBoundingClientRect(),d=Math.min(devicePixelRatio||1,1.5);cv.width=r.width*d;cv.height=r.height*d;drawn=-1};
-  const near=i=>{for(let k=0;k<N;k++){if(fr[i-k])return i-k;if(fr[i+k])return i+k}return -1};
-  const draw=()=>{const i=near(Math.round(cur));if(i<0||i===drawn)return;drawn=i;const m=fr[i],s=Math.max(cv.width/m.naturalWidth,cv.height/m.naturalHeight),w=m.naturalWidth*s,h=m.naturalHeight*s;
-    const fx=small?[.32,.5,.5,.5,.5][clamp(Math.round(cur/(N-1)*4),0,4)]:.5; ctx.drawImage(m,(cv.width-w)*fx,(cv.height-h)*.5,w,h)};
-  const load=i=>new Promise(r=>{if(fr[i])return r();const m=new Image();m.decoding='async';m.onload=()=>{fr[i]=m;if(active)draw();r()};m.onerror=r;m.src=src(i)});
-  const start=async()=>{if(started)return;started=true;await load(0);size();draw();const order=[];for(const st of[12,6,3,1])for(let i=0;i<N;i+=st)if(!order.includes(i))order.push(i);let k=0;const lane=async()=>{while(k<order.length)await load(order[k++])};await Promise.all([lane(),lane(),lane(),lane(),lane(),lane()])};
-  const hud=$('#hudreg'), lab=$('#hudlab'); let step=-1; register(hud,0);
-  const plan=()=>{ // map scroll to film time through the steps' own positions
-    const y=scrollY+innerHeight*(small?.76:.62), pts=steps.map(li=>{const c=li.firstElementChild,r=c.getBoundingClientRect();return[r.top+scrollY+r.height/2,+li.dataset.t]});
-    let t; if(y<=pts[0][0])t=pts[0][1]*clamp((y-(pts[0][0]-innerHeight))/innerHeight,0,1); else if(y>=pts[pts.length-1][0])t=1; else for(let i=0;i<pts.length-1;i++)if(y<pts[i+1][0]){const u=(y-pts[i][0])/(pts[i+1][0]-pts[i][0]);t=pts[i][1]+(pts[i+1][1]-pts[i][1])*u;break}
-    want=t*(N-1); let s=0; pts.forEach((p,i)=>{if(y>p[0]-innerHeight*.42)s=i}); if(s!==step){step=s;const d=steps[s].dataset;register(hud,+d.v);lab.textContent=d.l}
-  };
-  const tick=()=>{if(!active)return;plan();cur+=(want-cur)*.16;if(Math.abs(want-cur)<.02)cur=want;draw();requestAnimationFrame(tick)};
-  new IntersectionObserver(e=>{const on=e[0].isIntersecting;if(on)start();if(on&&!active){active=true;tick()}else active=on},{rootMargin:'60% 0px'}).observe(film);
-  addEventListener('resize',()=>{size();draw()}); window.__film={ready:()=>fr.filter(Boolean).length,go:()=>{plan();cur=want;drawn=-1;draw()}};
+/* comparison */
+{
+  const D = (a, c = '#15191b', w = 3, f = 'none') => `<path d="${a}" fill="${f}" stroke="${c}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`, tx = (x, y, s, an = 'middle') => `<text x="${x}" y="${y}" text-anchor="${an}" font-size="19" fill="#464f53">${s}</text>`, B = '#1f5fd0', R = '#e23a1f', drop = (x, y, r = 7) => `<path d="M${x} ${y-r*1.5}c${r*.4} ${r*.8} ${r} ${r*1.2} ${r} ${r*2}a${r} ${r} 0 1 1 ${-2*r} 0c0 ${-r*.8} ${r*.6} ${-r*1.2} ${r} ${-r*2}Z" fill="${B}"/>`, dots = (x0, x1, y0, y1, n, s) => { let o = '', r = s; for (let i = 0; i < n; i++) { r = r*16807%2147483647; const a = r/2147483647; r = r*16807%2147483647; o += `<circle cx="${(x0+(x1-x0)*a).toFixed(1)}" cy="${(y0+(y1-y0)*r/2147483647).toFixed(1)}" r="4" fill="${B}"/>`; } return o; };
+  $('#svg-a').innerHTML = dots(20, 170, 40, 130, 22, 11)+D('M20 24H540M20 146H540')+D('M220 34v102M244 34v102M268 34v102M292 34v102M316 34v102', B, 5)+dots(370, 530, 40, 130, 9, 5)+drop(232, 158)+drop(268, 170)+drop(304, 158)+D('M340 162h54v30h-54zM340 177H328V146', '#15191b', 3)+tx(404, 184, 'Compressor', 'start')+tx(20, 184, 'All the air is chilled', 'start');
+  $('#svg-b').innerHTML = dots(14, 96, 40, 130, 14, 11)+D('M14 24H110M14 146H110')+`<path d="M118 118h110a10 10 0 0 0 0-60H118a10 10 0 0 0 0 60Z" fill="${B}" opacity=".28"/>`+D('M118 30h112v110H118z')+D('M140 146v30M172 146v30M204 146v30', R, 7)+dots(250, 330, 62, 104, 9, 3)+D('M230 50H346M230 116H346')+D('M356 34v98M378 34v98M400 34v98M422 34v98M444 34v98', '#9aa4a8', 5)+drop(372, 156)+drop(400, 168)+drop(428, 156)+tx(120, 22, 'Gel', 'start')+tx(224, 182, 'Waste heat', 'start')+tx(462, 88, 'Outside air', 'start')+tx(462, 110, 'cools it', 'start');
+  const i = $('#c-m'), upd = () => { const m = +i.value, p = plant({ month: m }), e = p.kwhElec*1000, h = p.kwhHeat*1000, X = 640; $('#o-m').textContent = MONTHS[m]; i.setAttribute('aria-valuetext', MONTHS[m]); $('#b-a').style.cssText = `left:${280/X*100}%;width:${120/X*100}%`; $('#b-b').style.width = e/X*100+'%'; $('#b-c').style.width = h/X*10+'%'; $('#n-b').textContent = Math.round(e/10)*10+' kWh'; $('#n-c').textContent = nf(h/100)*1 ? nf(Math.round(h/100)*100)+' kWh' : ''; const w = MONTHS[m];
+    $('#cmpt').textContent = e < 270 ? `In ${w}, the gel machine needs less electricity than refrigeration. It also needs a lot of heat, which is why it only makes sense next to something that wastes heat.` : e <= 400 ? `In ${w}, there is no clear winner on electricity. The gel machine still needs free heat on top.` : `In ${w}, the gel machine loses. Dry, hot air makes the condenser too warm, and the fans run for little water. Fixing this is the main job of our research.`; };
+  i.addEventListener('input', upd); upd();
 }
 
-/* ---- cycles ---- */
-const cyc=$('#cyc'), cycles=()=>{const c=+cyc.value,d=360/(c-1),f=360+d;$('#cycv').textContent=c.toFixed(1);$('#cycb').style.width=d/360*100+'%';$('#cycm').style.left=120/360*100+'%';
-  $('#cycs').innerHTML='The drain takes <b>'+nf(d)+',000 litres</b> a day, '+Math.round(d/f*100)+'% of the water this site buys. The black line marks today’s 120,000.'};
-cyc.addEventListener('input',cycles); cycles();
+sankey($('#sankey'), $$('#change .seg button'), $('#flowtxt'), { calm, small: matchMedia('(max-width:700px)').matches });
 
-/* ---- water flow diagram, to scale ---- */
-const SK=[{in:480,ev:360,dr:120,re:0,t:'The site buys 480. Evaporation takes 360, and 120 goes to the drain.'},{in:450,ev:360,dr:90,re:0,t:'Better control lets the water get a little saltier before each flush. The drain falls to 90, and the site buys 450.'},{in:387,ev:360,dr:27,re:50,t:'The plant cleans 50 of the 77 that drain and sends it back. While it runs, the site buys 387 and only 27 leaves.'}];
-const sk=$('#sankey'); let sv={...SK[0]}, raf=0;
-if(small) sk.setAttribute('viewBox','0 0 760 470');
-function flow(v){
-  const [x0,x1,x2,turn]=small?[175,330,500,430]:[250,560,900,740];
-  const s=.62,y=40,H=v.in*s,e=v.ev*s,b=(v.in-v.ev+v.re)*s,rh=v.re*s,out=v.dr*s,ty=y+e, by=y+e+58, m=(a,b)=>(a+b)/2;
-  const band=(xa,ya,xb,yb,h,h2,c)=>'<path fill="'+c+'" d="M'+xa+' '+ya+'C'+m(xa,xb)+' '+ya+' '+m(xa,xb)+' '+yb+' '+xb+' '+yb+'V'+(yb+h2)+'C'+m(xa,xb)+' '+(yb+h2)+' '+m(xa,xb)+' '+(ya+h)+' '+xa+' '+(ya+h)+'Z"/>';
-  let g=band(x0,y,x1,y,H,H,'#7f9296')+band(x1,y,x2,y,e,e,'#c3cecf')+band(x1,ty,x2,by,b-rh>0?b-rh:0,out,'#c92c19');
-  if(rh>.5){const q=ty+b-rh+rh/2; g+='<path fill="none" stroke="#0b7f8c" stroke-width="'+rh+'" d="M'+x1+' '+q+'H'+turn+'Q'+(turn+50)+' '+q+' '+(turn+50)+' '+(q+56)+'T'+turn+' '+(q+112)+'H'+x0+'" stroke-linejoin="round"/><path fill="#0b7f8c" d="M'+(x0-26)+' '+(q+112)+'l27 -'+(rh/2+9)+'v'+(rh+18)+'z"/><text x="'+m(x0,turn)+'" y="'+(q+120)+'" style="fill:#fff" text-anchor="middle">'+Math.round(v.re)+(small?' sent back':' cleaned and sent back')+'</text>'}
-  const T=(x,yy,n,l,a,c)=>'<text class="n" x="'+x+'" y="'+yy+'" text-anchor="'+a+'" style="fill:'+c+'">'+Math.round(n)+'</text><text x="'+x+'" y="'+(yy+32)+'" text-anchor="'+a+'">'+l+'</text>';
-  g+=T(x0-22,y+H/2+4,v.in,'bought','end','#12181a')+T(x2+22,y+e/2+4,v.ev,'evaporates','start','#12181a')+T(x2+22,by+out/2+10,v.dr,v.re>1?'leaves the site':'to the drain','start','#c92c19');
-  $$('path,text',sk).forEach(n=>n.remove()); sk.insertAdjacentHTML('beforeend',g);
+/* Tower Recovery model: loads only when it comes near the screen */
+if (window.canDraw) new IntersectionObserver((e, ob) => { if (!e[0].isIntersecting) return; ob.disconnect(); import('./skid3d.js?v=1223').then(m => m.start($('#viewer'), { calm, small })).catch(x => console.warn('3D view off:', x.message)); }, { rootMargin: '60% 0px' }).observe($('#viewer'));
+
+/* plan */
+{
+  const loop = (on) => { const n = ['Servers', 'Heat', 'Cooling water', 'Drain water', 'Water from air']; const w = 640, col = ['#15191b', '#e23a1f', '#1f5fd0', '#1f5fd0', '#1f5fd0']; let s = `<path d="M60 70H580" stroke="#c6cdcf" stroke-width="3"/>`; n.forEach((t, i) => { const x = 60+i*130, a = on.includes(i); s += `<circle cx="${x}" cy="70" r="26" fill="${a ? col[i] : '#fff'}" stroke="${a ? col[i] : '#9aa4a8'}" stroke-width="3"/><text x="${x}" y="126" text-anchor="middle" font-size="17" fill="${a ? '#15191b' : '#5c666a'}">${t.split(' ')[0]}</text><text x="${x}" y="150" text-anchor="middle" font-size="17" fill="${a ? '#15191b' : '#5c666a'}">${t.split(' ').slice(1).join(' ')}</text>`; }); return `<svg viewBox="0 0 640 164" role="img" aria-label="Covers: ${on.map(i => n[i]).join(', ')}">${s}</svg>`; };
+  const D = [['2027', 'One data centre', 'Tower Control first, on one site. We show the saving on the customer’s own meter.', 'Moves on after five paid audits and 5% less water over 90 days.', [2, 3], 'none'],
+    ['2028', 'Other cooling towers', 'Drug plants, hospitals, malls and office parks run the same towers. Tower Recovery cleans the drain water and sends it back.', 'Moves on when three sites return 65% of their drain water.', [2, 3], 'none'],
+    ['After the bench', 'Heat that cleans salty water', 'For sites that may not discharge any water at all. Waste heat pushes vapour through a membrane and leaves the salt behind.', 'Moves on when the 45 °C bench passes, by 8 March 2027, and a paid pilot follows.', [1, 2, 3], 'none'],
+    ['One day', 'Water from air', 'This is where we started, and we have not let it go. Our best design would make water at about ₹3,500 for 1,000 litres. A Hyderabad tanker charges ₹170 to ₹400.', 'Moves on when the cost falls about ninefold, or a site has no other source.', [1, 4], 'model'],
+    ['The long aim', 'One system for heat and water', 'Every loop in a data centre reports to one place: heat out, water in, water lost, water made. The software decides which machine runs, hour by hour. We think of it as the operating system for the plant room.', 'This is an ambition. No part of it is built, and it depends on every step above.', [0, 1, 2, 3, 4], 'none']];
+  const box = $('.stops'), out = $('#stop'); box.innerHTML = D.map((d, i) => `<button type="button" role="tab" id="st${i}" aria-controls="stop"><span>${d[0]}</span>${d[1]}</button>`).join(''); const bs = $$('button', box);
+  const go = (k, f) => { bs.forEach((b, i) => { b.setAttribute('aria-selected', i === k); b.tabIndex = i === k ? 0 : -1; }); const d = D[k]; out.setAttribute('aria-labelledby', 'st'+k); out.innerHTML = loop(d[4])+`<h3>${d[1]}</h3><p>${d[2]}</p><p class="gate"><b>${k === 4 ? 'Status' : 'Gate'}</b>${d[3]}</p><p><span class="ev ${d[5]}">${d[5] === 'model' ? 'Our model' : 'Not tested yet'}</span></p>`; if (f) bs[k].focus(); };
+  bs.forEach((b, i) => { b.addEventListener('click', () => go(i)); b.addEventListener('keydown', e => { const n = { ArrowDown: i+1, ArrowRight: i+1, ArrowUp: i-1, ArrowLeft: i-1, Home: 0, End: bs.length-1 }[e.key]; if (n !== undefined) { e.preventDefault(); go((n+bs.length)%bs.length, true); } }); }); go(0);
 }
-function goFlow(i){const a={...sv},b=SK[i],t0=performance.now();cancelAnimationFrame(raf);$$('.seg button').forEach((q,k)=>q.setAttribute('aria-pressed',k===i));$('#flowtxt').textContent=b.t;
-  const f=n=>{const u=calm?1:clamp((n-t0)/800,0,1),e=u*u*(3-2*u);['in','ev','dr','re'].forEach(k=>sv[k]=a[k]+(b[k]-a[k])*e);flow(sv);if(u<1)raf=requestAnimationFrame(f)};f(performance.now())}
-$$('.seg button').forEach((b,i)=>b.addEventListener('click',()=>goFlow(i))); goFlow(0);
 
-/* ---- simulator ---- */
-const F={mw:$('#s-mw'),pr:$('#s-pr'),cy:$('#s-cy'),re:$('#s-re')};
-const lakh=x=>(x<0?'−':'')+'₹'+(Math.abs(x)>=100?(Math.abs(x)/100).toFixed(2)+' crore':Math.abs(x).toFixed(1)+' lakh');
-/* money in minus money out, year by year for ten years */
-function cash(r){
-  const W=520,H=190,L=8,R=512,T=16,B=150,a=-r.price,z=a+10*r.net,hi=Math.max(z,0,r.price*.35),lo=Math.min(a,z),y=v=>T+(hi-v)/(hi-lo||1)*(B-T),x=t=>L+t/10*(R-L),y0=y(0);
-  const pb=isFinite(r.payback)&&r.payback<10?r.payback:null, end=pb===null?10:pb;
-  let g='<line x1="'+L+'" x2="'+R+'" y1="'+y0+'" y2="'+y0+'" stroke="#7f9296"/><path fill="#e8604c" opacity=".28" d="M'+x(0)+' '+y0+'V'+y(a)+'L'+x(end)+' '+(pb===null?y(z):y0)+'V'+y0+'Z"/><line x1="'+x(0)+'" y1="'+y(a)+'" x2="'+x(end)+'" y2="'+(pb===null?y(z):y0)+'" stroke="#ee6a55" stroke-width="4" stroke-linecap="round"/>';
-  if(pb!==null)g+='<path fill="#6fd0d6" opacity=".22" d="M'+x(pb)+' '+y0+'L'+R+' '+y(z)+'V'+y0+'Z"/><line x1="'+x(pb)+'" y1="'+y0+'" x2="'+R+'" y2="'+y(z)+'" stroke="#6fd0d6" stroke-width="4" stroke-linecap="round"/><circle cx="'+x(pb)+'" cy="'+y0+'" r="7" fill="#fff"/>';
-  g+='<text x="'+L+'" y="182">You pay</text><text x="'+x(5)+'" y="182" text-anchor="middle">Year 5</text><text x="'+R+'" y="182" text-anchor="end">Year 10</text>';
-  const sv=$('#cash');sv.innerHTML=g;sv.setAttribute('aria-label',r.price?'You pay '+lakh(r.price)+' at the start. After ten years you are at '+lakh(z)+'.':'Nothing to buy.');
-  $('#cashcap').textContent=r.price?'You pay '+lakh(r.price)+' at the start. After ten years you are '+(z>=0?lakh(z)+' ahead':lakh(-z)+' behind')+', if water stays at today’s price and nothing needs replacing.':'There is nothing to buy here.';
-}
-function sim(){
-  const o={mw:+F.mw.value,price:+F.pr.value,cycles:+F.cy.value,ret:+F.re.value/100,both:$('#pk2').checked}, r=AcquaModel.run(o);
-  $('#o-mw').textContent=o.mw+' MW';$('#o-pr').textContent='₹'+o.price+' per 1,000 L';$('#o-cy').textContent=o.cycles.toFixed(1);$('#o-re').textContent=Math.round(o.ret*100)+'%';
-  register($('#simreg'),r.after*1000);$('#before').textContent=nf(r.before*1000);$('#b0').style.width='100%';$('#b1').style.width=r.after/r.before*100+'%';
-  $('#r-w').textContent=r.pct.toFixed(0)+'%';$('#r-s').textContent=lakh(r.net);$('#r-p').textContent=isFinite(r.payback)?(r.payback>20?'over 20 years':r.payback.toFixed(1)+' years'):'never';
-  cash(r);
-  let v,w; const p=r.payback;
-  if(o.cycles>=6){v='Keep your money.';w='Your towers already run at '+o.cycles.toFixed(1)+' cycles. There is little drain water left to win.'}
-  else if(!o.both&&o.cycles>=5){v='Tower Control adds nothing here.';w='You already run at 5 cycles or more, which is where it would take you.'}
-  else if(!isFinite(p)||p>8){v='Do not buy this.';w=o.price<115?'Water at ₹'+o.price+' is too cheap for this to pay back.':'The savings do not cover the cost at this size and price.'}
-  else if(p>4){v='Only if supply worries you.';w='It pays back slowly. It could still make sense if your water gets cut off in summer.'}
-  else {v='Worth an audit.';w=(o.cycles<=4.2?'Our refund promise would apply here: if Control saves less than 5% in 90 days, we remove it and pay you back.':'At '+o.cycles.toFixed(1)+' cycles, Control alone may save less than 5%, so the refund promise would not apply.')}
-  $('#verdict').textContent=v;$('#why').textContent=w; $$('.chips button').forEach(b=>b.classList.toggle('on',+b.dataset.p===o.price));
-}
-Object.values(F).forEach(i=>i.addEventListener('input',sim));$$('[name=pk]').forEach(i=>i.addEventListener('change',sim));
-$$('.chips button').forEach(b=>b.addEventListener('click',()=>{F.pr.value=b.dataset.p;sim()}));
-$('#simreset').addEventListener('click',()=>{F.mw.value=10;F.pr.value=180;F.cy.value=4;F.re.value=65;$('#pk2').checked=true;sim()}); sim();
-
-/* ---- heat slider ---- */
-$('#cmpr').addEventListener('input',e=>$('#cmp').style.setProperty('--x',e.target.value+'%'));
-
-/* ---- 3D recovery plant: loads only when it comes near the screen ---- */
-const viewer=$('#viewer');
-if(!saver&&!weak) new IntersectionObserver((e,ob)=>{if(!e[0].isIntersecting)return;ob.disconnect();
-  import(new URL('js/skid3d.js',document.baseURI)).then(m=>m.start(viewer,{calm,small})).catch(err=>console.log('3D view off:',err.message))},{rootMargin:'70% 0px'}).observe(viewer);
+/* contact: writes an email in the visitor's own mail app */
+{
+  const W = { site: ['Start with the meter', 'A tower audit takes four weeks. We read the meters, sample the water and tell you what the drain costs. You keep the report, even if the answer is that you should not buy from us.', 'Site and city', 'Tower audit'], lab: ['Tell us what we have wrong', 'We need people who know gels, membranes, condensers or cooling towers. We can share our model, our assumptions and the parts we are least sure of.', 'Your field', 'Research partnership'], inv: ['Three gates, not one cheque', 'We are raising a $750,000 pre-seed in three gates. It funds the cooling-tower products and the membrane bench. It does not fund water from air. Ask for the deck.', 'Fund or role', 'Investor deck'] }; let w = 'site';
+  const F = $('#form'), set = k => { w = k; $$('#who button').forEach(b => b.setAttribute('aria-pressed', b.dataset.w === k)); $('#who-h').textContent = W[k][0]; $('#who-p').textContent = W[k][1]; $('#f-xl').textContent = W[k][2]; };
+  $$('#who button').forEach(b => b.addEventListener('click', () => set(b.dataset.w))); set('site');
+  const body = () => { const v = n => F.elements[n].value.trim(); return `${v('message')}\n\n${v('name')}${v('org') ? '\n'+v('org') : ''}${v('extra') ? '\n'+W[w][2]+': '+v('extra') : ''}`; }, msg = t => { $('#sent').textContent = t; };
+  const ok = () => { for (const n of ['name', 'message']) { const f = F.elements[n], bad = !f.value.trim(); f.setAttribute('aria-invalid', bad); if (bad) { msg(n === 'name' ? 'Please add your name.' : 'Please write a short message.'); f.focus(); return false; } } return true; };
+  F.addEventListener('submit', e => { e.preventDefault(); if (!ok()) return; const u = 'mailto:swamynathan.jerra@acquahtlabs.in?subject='+encodeURIComponent(W[w][3])+'&body='+encodeURIComponent(body()); msg('Your mail app should open with the draft. If it does not, copy the text and send it to swamynathan.jerra@acquahtlabs.in.'); location.href = u; });
+  $('#copy').addEventListener('click', async () => { if (!ok()) return; try { await navigator.clipboard.writeText(body()); msg('Copied. Send it to swamynathan.jerra@acquahtlabs.in.'); } catch { msg('Your browser blocked copying. Please select the message and copy it by hand.'); } });
 }

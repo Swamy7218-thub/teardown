@@ -1,15 +1,16 @@
 /* Interactive Tower Recovery concept model. Drag to turn, slider to take apart. */
-import * as T from '../vendor/three-kit.min.js';
+import * as T from '../vendor/three-kit.min.js?v=1223';
+import { load } from './scene/load.js';
 const NAMES={p1:'Drain tank',p2:'Filters',p3:'Ultrafiltration',p4:'RO membranes',p5:'Controls',p6:'Clean water'};
 const AWAY={p1:[-1.7,.5,0],p2:[-.85,1.05,0],p3:[-.1,1.6,0],p4:[.55,.75,0],p5:[.9,.15,1.5],p6:[1.9,.6,0],pipes:[0,3,-.2]}; // x, up, towards viewer
 export async function start(box,{calm,small}){
   const r=new T.WebGLRenderer({antialias:true,alpha:true,powerPreference:'low-power'}); r.setPixelRatio(Math.min(devicePixelRatio,small?1.5:2)); r.toneMapping=T.ACESFilmicToneMapping; r.toneMappingExposure=.92; r.shadowMap.enabled=true; r.shadowMap.type=T.PCFSoftShadowMap;
   const s=new T.Scene(), cam=new T.PerspectiveCamera(28,1,.1,80), pm=new T.PMREMGenerator(r); s.environment=pm.fromScene(new T.RoomEnvironment(),.03).texture; s.environmentIntensity=.85;
-  const key=new T.DirectionalLight('#fff4e6',2.1); key.position.set(-5,8,7); key.castShadow=true; key.shadow.mapSize.set(2048,2048); Object.assign(key.shadow.camera,{left:-8,right:8,top:6,bottom:-5}); key.shadow.radius=5; key.shadow.bias=-.0004; s.add(key);
+  const key=new T.DirectionalLight('#ffffff',2.1); key.position.set(-5,8,7); key.castShadow=true; key.shadow.mapSize.set(2048,2048); Object.assign(key.shadow.camera,{left:-8,right:8,top:6,bottom:-5}); key.shadow.radius=5; key.shadow.bias=-.0004; s.add(key);
   const floor=new T.Mesh(new T.PlaneGeometry(60,60),new T.ShadowMaterial({opacity:.2})); floor.rotation.x=-Math.PI/2; floor.receiveShadow=true; s.add(floor);
-  const g=(await new T.GLTFLoader().loadAsync(new URL('../models/recovery.glb',import.meta.url).href)).scene; s.add(g);
+  const g=(await load(['recovery.glb'])).recovery; s.add(g);
   g.position.set(-4.2,0,1.2); const G={}, mats={};
-  g.traverse(o=>{const k=(/^(p[1-6])[ _]/.exec(o.name)||[])[1]||(o.name==='pipes'?'pipes':o.name==='frame'?'frame':0); if(k&&!G[k]&&!o.isMesh)G[k]=o; if(o.isMesh){o.castShadow=o.receiveShadow=true}});
+  g.traverse(o=>{const k=(/^(p[1-6])[ _]/.exec(o.name)||[])[1]||(o.name==='pipes'?'pipes':o.name==='frame'?'frame':0); if(k&&!G[k]&&!o.isMesh)G[k]=o; if(o.isMesh){o.castShadow=o.receiveShadow=true;if(/water/i.test(o.material.name))o.material.color.set('#1f5fd0')}});
   const home={}; for(const k in G){home[k]=G[k].position.clone(); mats[k]=[]; G[k].traverse(o=>{if(o.isMesh){o.material=o.material.clone();mats[k].push(o.material)}})}
   const lab=box.querySelector('.v-labels'), L={}; for(const k in NAMES){const e=document.createElement('span');e.textContent=NAMES[k];lab.append(e);L[k]=e}
   box.append(r.domElement); r.domElement.setAttribute('aria-label','3D concept model of the recovery plant'); r.domElement.style.touchAction='pan-y';
